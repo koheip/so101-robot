@@ -1,6 +1,6 @@
 # 部品が届いた後の手順書（WSL2 前提）
 
-作成日：2026-12-08（LeRobot 0.7.0 / WSL2 Ubuntu / RTX 4070 Ti）
+作成日：2026-12-08、カメラ調査を反映して更新（LeRobot 0.7.0 / WSL2 Ubuntu / RTX 4070 Ti）
 元にした公式ドキュメント：
 - SO-101 のセットアップ：https://huggingface.co/docs/lerobot/so101
 - 学習までの手順：https://huggingface.co/docs/lerobot/il_robots
@@ -18,7 +18,10 @@ LeRobot は更新が速いので、コマンドがエラーになったら上の
 | 最初に買うもの | フォロワー1本分（秋月のバラ買い、約 ¥24,000） | 予算。リーダーは後で +¥21,690 |
 | クランプ | **ネジ式の C 型／F 型クランプ 2 個**（ホームセンターか 100 円ショップ） | スプリング式は、アームが速く動いたときにずれる恐れがある。公式品は届くのが 1/8 で遅い |
 | AliExpress / Seeed の追加調査 | **しない** | フォロワー1本なら秋月が確実。見つかったキットは 12V 版や XIAO 基板で、今回の構成と違う |
-| カメラ | まず手持ちの Logitech StreamCam 1 台（俯瞰用） | LeRobot はカメラ 1 台でも記録できる。手元カメラは後で足す |
+| カメラ | **USB Camera（0c45:6366、BUSID 1-5）を WSL2 で使う**。`/dev/video0`、MJPG 640x480 | StreamCam は普段使いなので残す。WSL2 で映像が取れることは確認済み |
+| 記録の fps | **30**（カメラの実測は約 27.7） | 公式の例や NVIDIA の参照データと同じ 30 にそろえる。足りない分は時々同じフレームが入るだけで、ACT の学習にはほぼ影響しない。最初の 5 回で動画を見て確認する |
+| カメラの露出 | **自動ではなく手動で固定**（cam30.sh） | 模倣学習では、毎回同じ明るさの画像になる方が学習が安定する。自動露出だと暗いときに fps も落ちる |
+| Windows ネイティブとの fps 比較 | **しない** | 27.7fps で十分。困ったときだけ調べる |
 | 学習 | WSL2 のローカル GPU（VRAM 12GB） | ACT なら足りる見込み。Colab は不要 |
 
 ### クランプを買う前に
@@ -27,37 +30,39 @@ LeRobot は更新が速いので、コマンドがエラーになったら上の
 
 ---
 
-## ⚠ 届く前に確認したいこと（grockbot に依頼）
+## 確認済みのこと（2026-12-08、grockbot の調査）
 
-### A. WSL2 でカメラが使えるか
+- WSL2 のカーネルにカメラ用ドライバ（uvcvideo）があり、USB Camera の映像が取れる
+- WSL2 のユーザー kohei は `dialout`（シリアルポート）と `video`（カメラ）のグループに追加済み
+- カメラ設定スクリプト `~/so101/cam30.sh`（WSL2 内）を作成済み。手動露出 10ms、brightness=64、MJPG 640x480 30fps
+- LeRobot でカメラを開いても、cam30.sh の設定は変わらない
 
-USB カメラを WSL2 で使うには、WSL のカーネルにカメラ用のドライバ（`uvcvideo`）が必要です。前回の調査ではモーター基板用のドライバ（cdc_acm など）だけ確認できていて、**カメラのドライバは未確認**です。
+## 作業場所での明るさ調整（作業環境を作ったら一度だけ）
 
-WSL2 の Ubuntu で次を実行して、結果を報告してください（読むだけ）。
-
-```bash
-uname -r
-modinfo uvcvideo 2>&1 | head -5
-ls /lib/modules/$(uname -r)/kernel/drivers/media/usb/uvc/ 2>&1
-zcat /proc/config.gz 2>/dev/null | grep -E "CONFIG_USB_VIDEO_CLASS|CONFIG_MEDIA_SUPPORT|CONFIG_VIDEO_DEV"
-```
-
-- `uvcvideo` が見つかれば、カメラも usbipd で WSL2 に渡して使えます
-- **見つからなければ、カメラを使う作業（記録と自律動作）は Windows 側でやる**ことにします。その場合は、Windows の conda 環境 `lerobot` に GPU 版の torch を入れ直す必要があるので、そのときに別の手順を作ります（学習は WSL2 のまま）
-
-### B. シリアルポートの権限（sudo が必要なので本人が実行）
-
-WSL2 の Ubuntu で一度だけ実行します。
+cam30.sh の設定は、カメラの前がふさがれた状態で決めたものです。計画表 No.15 で作業環境（ライトボックスなど）を作ったら、**実際の照明の下で一度撮り直して**、明るさを決め直します。
 
 ```bash
-sudo usermod -aG dialout $USER
+bash ~/so101/cam30.sh
+lerobot-find-cameras opencv
 ```
 
-その後、PowerShell で `wsl --shutdown` を実行してから Ubuntu を開き直します。
+保存された画像を見て、
+
+- 暗い → `exposure_time_absolute` を 100 → 156 → 200 と上げる（上げるほど fps は下がる。20fps を下回らない範囲で）
+- 白っぽい・白飛びする → `brightness` を 64 → 32 → 0 と下げる
+- gain は上げない（fps が下がる）
+
+決まった値を cam30.sh に書き戻し、以後は変えません。照明も毎回同じにします。
 
 ---
 
-## 毎回の準備：基板を WSL2 につなぐ
+## 毎回の準備：基板とカメラを WSL2 につなぐ
+
+usbipd は PATH に入っていないので、フルパスで実行します。PowerShell で毎回使うなら、先に次の 1 行を実行しておくと短く書けます。
+
+```powershell
+Set-Alias usbipd "C:\Program Files\usbipd-win\usbipd.exe"
+```
 
 1. サーボ基板に電源（5V）と USB を挿す
 2. **管理者の PowerShell** で BUSID を確認する
@@ -66,23 +71,36 @@ sudo usermod -aG dialout $USER
    usbipd list
    ```
 
-3. **初回だけ** bind する（管理者の PowerShell）
+   カメラ（USB Camera）は **1-5** です。サーボ基板の BUSID はつないでから確認します。
+
+3. **初回だけ** サーボ基板を bind する（管理者の PowerShell。カメラは bind 済み）
 
    ```powershell
-   usbipd bind --busid <BUSID>
+   usbipd bind --busid <基板のBUSID>
    ```
 
 4. attach する（普通の PowerShell。USB を抜き差ししたら毎回やる）
 
    ```powershell
-   usbipd attach --wsl --busid <BUSID>
+   usbipd attach --wsl --busid <基板のBUSID>
+   usbipd attach --wsl --busid 1-5
    ```
 
-5. WSL2 の Ubuntu で環境を有効にする
+5. WSL2 の Ubuntu で、カメラの設定をしてから環境を有効にする（**順番を守る**）
 
    ```bash
+   bash ~/so101/cam30.sh
    source ~/miniforge3/bin/activate lerobot
    ```
+
+6. 作業が終わったら、PowerShell でカメラと基板を Windows に戻す
+
+   ```powershell
+   usbipd detach --busid 1-5
+   usbipd detach --busid <基板のBUSID>
+   ```
+
+カメラを使わない STEP（2〜7）では、カメラの attach と cam30.sh は飛ばしてかまいません。
 
 ---
 
@@ -94,7 +112,7 @@ lerobot-find-port
 
 「USB を抜いてください」と言われたら、**Windows 側で** `usbipd detach --busid <BUSID>` を実行し（またはケーブルを抜き）、Enter を押します。そのとき消えたポートがこの基板のポートです。たいてい `/dev/ttyACM0` です。
 
-権限エラー（Permission denied）が出たら、上の「B. シリアルポートの権限」をやります。
+権限エラー（Permission denied）が出たら、WSL2 で `id` を実行して `dialout` が入っているか確認します（追加済みのはずです）。
 
 ---
 
@@ -199,22 +217,20 @@ lerobot-teleoperate \
 
 ## STEP 8：カメラをつなぐ
 
-（「A. WSL2 でカメラが使えるか」で使えると分かった場合）
-
-StreamCam も usbipd で WSL2 に attach してから、カメラの番号を確認します。
+「毎回の準備」でカメラ（1-5）を attach し、`bash ~/so101/cam30.sh` を実行してから、カメラが見えるか確認します。
 
 ```bash
 lerobot-find-cameras opencv
 ```
 
-カメラ付きで遠隔操作して、映像が出るか確認します（`index_or_path` は上で分かった番号）。
+カメラ付きで遠隔操作して、映像が出るか確認します。
 
 ```bash
 lerobot-teleoperate \
     --robot.type=so101_follower \
     --robot.port=/dev/ttyACM0 \
     --robot.id=koheip_follower \
-    --robot.cameras="{ top: {type: opencv, index_or_path: 0, width: 640, height: 480, fps: 30}}" \
+    --robot.cameras="{ top: {type: opencv, index_or_path: /dev/video0, width: 640, height: 480, fps: 30, fourcc: MJPG}}" \
     --teleop.type=so101_leader \
     --teleop.port=/dev/ttyACM1 \
     --teleop.id=koheip_leader \
@@ -238,7 +254,7 @@ lerobot-record \
     --robot.type=so101_follower \
     --robot.port=/dev/ttyACM0 \
     --robot.id=koheip_follower \
-    --robot.cameras="{ top: {type: opencv, index_or_path: 0, width: 640, height: 480, fps: 30}}" \
+    --robot.cameras="{ top: {type: opencv, index_or_path: /dev/video0, width: 640, height: 480, fps: 30, fourcc: MJPG}}" \
     --teleop.type=so101_leader \
     --teleop.port=/dev/ttyACM1 \
     --teleop.id=koheip_leader \
@@ -288,7 +304,7 @@ lerobot-rollout \
   --robot.type=so101_follower \
   --robot.port=/dev/ttyACM0 \
   --robot.id=koheip_follower \
-  --robot.cameras="{ top: {type: opencv, index_or_path: 0, width: 640, height: 480, fps: 30}}" \
+  --robot.cameras="{ top: {type: opencv, index_or_path: /dev/video0, width: 640, height: 480, fps: 30, fourcc: MJPG}}" \
   --task="Put the red cube in the tray" \
   --duration=60
 ```
@@ -305,7 +321,9 @@ lerobot-rollout \
 | 症状 | まず試すこと |
 |---|---|
 | `/dev/ttyACM0` が出てこない | Windows で `usbipd attach --wsl --busid <BUSID>` をやり直す。USB を抜き差ししたら毎回必要 |
-| Permission denied | 「B. シリアルポートの権限」をやって `wsl --shutdown` |
+| Permission denied | WSL2 で `id` を実行し、`dialout` と `video` が入っているか確認。なければ PowerShell で `wsl -u root usermod -aG dialout,video kohei` → `wsl --shutdown` |
 | モーターが反応しない | 電源（5V）が挿さっているか。ジャンパーが B 側か。配線の向き |
 | リーダーとフォロワーの動きがずれる | `--robot.id` / `--teleop.id` がキャリブレーション時と同じか。ずれが大きければキャリブレーションをやり直す |
-| カメラが見つからない | カメラも usbipd で attach したか。「A」でドライバがない場合は Windows 側でやる |
+| カメラが見つからない | カメラ（1-5）を attach したか。Windows 側のアプリがカメラを使っていないか |
+| 映像が暗い・fps が 15 前後に落ちる | cam30.sh を実行し忘れている（自動露出に戻っている）。attach のたびに実行する |
+| `Corrupt JPEG data` という警告 | フレームは読めているので無視してよい |
